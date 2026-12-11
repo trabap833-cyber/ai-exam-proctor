@@ -17,6 +17,7 @@ import { AuthView } from './components/AuthView';
 import { ResultReportModal } from './components/ResultReportModal';
 import { StudentPortal } from './components/StudentPortal';
 import { TeacherPortal } from './components/TeacherPortal';
+import { toHumanReadableError } from './lib/errorUtils';
 import { auth, BOOTSTRAP_ADMIN_EMAIL } from './lib/firebase';
 import {
   createUserProfile,
@@ -50,7 +51,7 @@ class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error) {
-    return { hasError: true, message: error.message || 'An unexpected application error occurred.' };
+    return { hasError: true, message: toHumanReadableError(error, 'An unexpected application error occurred.') };
   }
 
   override render() {
@@ -179,14 +180,9 @@ function AppContent() {
           setNeedsRegistration(true);
         }
       } catch (err) {
-        const raw = err instanceof Error ? err.message : 'Unable to reach database.';
-        if (raw.toLowerCase().includes('client is offline') || raw.toLowerCase().includes('unavailable')) {
-          setProfileError(
-            'Unable to connect to Cloud Firestore right now. Please check your internet connection and tap Retry Connection.'
-          );
-        } else {
-          setProfileError('Unable to load your academic profile. Please try reconnecting or signing in again.');
-        }
+        setProfileError(
+          toHumanReadableError(err, 'Unable to load your academic profile. Please try reconnecting or signing in again.')
+        );
       } finally {
         setLoadingProfile(false);
       }

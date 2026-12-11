@@ -14,6 +14,7 @@ import {
   type Firestore as LiteFirestore,
 } from 'firebase/firestore/lite';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { toHumanReadableError } from './errorUtils';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
@@ -81,7 +82,7 @@ export function handleFirestoreError(
   path: string | null
 ): never {
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: toHumanReadableError(error, 'Database operation failed.'),
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,

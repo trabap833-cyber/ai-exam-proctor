@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
 import { CheckCircle2, FileCheck2, ShieldAlert, Sparkles } from 'lucide-react';
+import { toHumanReadableError } from '../lib/errorUtils';
 import { auth, googleProvider } from '../lib/firebase';
 
 interface AuthViewProps {
@@ -19,8 +20,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ darkMode, onToggleTheme }) =
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      setErrorMsg(message);
+      setErrorMsg(toHumanReadableError(err, 'Unable to sign in with Google.'));
     } finally {
       setLoading(false);
     }

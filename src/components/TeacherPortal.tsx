@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   Edit3,
   Plus,
@@ -7,6 +8,7 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { toHumanReadableError } from '../lib/errorUtils';
 import { auth } from '../lib/firebase';
 import {
   deleteExam,
@@ -69,6 +71,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   const [reviewerNotes, setReviewerNotes] = useState('');
   const [savingReview, setSavingReview] = useState(false);
   const [recheckingId, setRecheckingId] = useState<string | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   const resetExamForm = () => {
     setEditingExamId(null);
@@ -136,15 +139,20 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
       resetExamForm();
       setExamMessage(isNew ? 'Examination created and ready for student submissions.' : 'Examination updated.');
     } catch (err) {
-      setExamMessage(err instanceof Error ? err.message : 'Unable to save examination.');
+      setExamMessage(toHumanReadableError(err, 'Unable to save examination.'));
     } finally {
       setSavingExam(false);
     }
   };
 
   const handleDeleteExam = async (examId: string) => {
-    await deleteExam(examId);
-    await onRefreshData();
+    setExamMessage(null);
+    try {
+      await deleteExam(examId);
+      await onRefreshData();
+    } catch (err) {
+      setExamMessage(toHumanReadableError(err, 'Unable to delete examination.'));
+    }
   };
 
   const openManualReview = (sub: Submission) => {
@@ -191,6 +199,9 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
       });
       await onRefreshData();
       setEditingSub(null);
+    } catch (err) {
+      setReviewError(toHumanReadableError(err, 'Unable to save mark adjustments.'));
+      setEditingSub(null);
     } finally {
       setSavingReview(false);
     }
@@ -198,9 +209,10 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
 
   const handleRecheckWithAi = async (sub: Submission) => {
     setRecheckingId(sub.id);
+    setReviewError(null);
     try {
       const token = await auth.currentUser?.getIdToken();
-      if (!token) throw new Error('Session expired.');
+      if (!token) throw new Error('Session expired. Please sign in again.');
       const exam = exams.find((ex) => ex.id === sub.examId);
       const policy = policies.find((p) => p.id === exam?.policyId) || policies[0];
 
@@ -208,6 +220,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'application/json',
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
@@ -224,31 +237,43 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
           policy: policy || {},
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Recheck failed.');
+      const rawText = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(rawText);
+        if (parsed && typeof parsed === 'object') data = parsed as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
+      if (!res.ok) {
+        throw new Error(toHumanReadableError(data.error ?? rawText, `Recheck failed (HTTP ${res.status}).`));
+      }
+      if (!Array.isArray(data.questionResults) || data.questionResults.length === 0) {
+        throw new Error('Recheck returned incomplete grading results. Please try again.');
+      }
 
       await updateSubmissionEvaluation(sub.id, {
-        totalMarksObtained: data.totalMarksObtained,
-        percentage: data.percentage,
-        totalQuestions: data.totalQuestions,
-        passed: data.passed,
-        status: data.status,
-        integrityFlagged: data.integrityFlagged,
-        aiRiskScore: data.aiRiskScore,
-        plagiarismScore: data.plagiarismScore,
-        aiConfidence: data.aiConfidence,
-        overallFeedback: data.overallFeedback,
-        imageAuthenticitySummary: data.imageAuthenticitySummary,
-        evidenceExplanation: data.evidenceExplanation,
-        questionResults: data.questionResults,
-        suspiciousSegments: data.suspiciousSegments,
+        totalMarksObtained: Number(data.totalMarksObtained),
+        percentage: Number(data.percentage),
+        totalQuestions: Number(data.totalQuestions),
+        passed: Boolean(data.passed),
+        status: data.status as Submission['status'],
+        integrityFlagged: Boolean(data.integrityFlagged),
+        aiRiskScore: Number(data.aiRiskScore),
+        plagiarismScore: Number(data.plagiarismScore),
+        aiConfidence: data.aiConfidence as Submission['aiConfidence'],
+        overallFeedback: String(data.overallFeedback || ''),
+        imageAuthenticitySummary: String(data.imageAuthenticitySummary || ''),
+        evidenceExplanation: String(data.evidenceExplanation || ''),
+        questionResults: data.questionResults as Submission['questionResults'],
+        suspiciousSegments: (Array.isArray(data.suspiciousSegments) ? data.suspiciousSegments : []) as Submission['suspiciousSegments'],
         reviewerNotes: `AI recheck executed by ${profile.displayName}.`,
         reviewedBy: profile.uid,
         penaltyApplied: 'none',
       });
       await onRefreshData();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Recheck failed.');
+      setReviewError(toHumanReadableError(err, 'AI recheck failed. Please try again.'));
     } finally {
       setRecheckingId(null);
     }
@@ -545,6 +570,22 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
               ))}
             </select>
           </div>
+
+          {reviewError && (
+            <div className="mx-5 mt-4 p-3.5 rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
+              <span className="inline-flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {reviewError}
+              </span>
+              <button
+                type="button"
+                onClick={() => setReviewError(null)}
+                className="font-semibold underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">

@@ -255,54 +255,85 @@ const upload = multer({
   limits: { fileSize: MAX_PDF_BYTES },
 });
 
-function formatGeminiError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
-  try {
-    const parsed = JSON.parse(raw) as { error?: { code?: number; message?: string; status?: string } };
-    if (parsed?.error?.message) {
-      if (
-        parsed.error.code === 503 ||
-        parsed.error.code === 504 ||
-        parsed.error.status === 'UNAVAILABLE' ||
-        parsed.error.status === 'DEADLINE_EXCEEDED'
-      ) {
-        return 'The AI grading service is experiencing temporary high demand. Please tap Retry Analysis in a moment.';
+function extractErrorString(err: unknown, depth = 0): string | null {
+  if (err === null || err === undefined || depth > 5) return null;
+  if (typeof err === 'string') {
+    const trimmed = err.trim();
+    if (!trimmed || trimmed === '[object Object]') return null;
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        const nested = extractErrorString(parsed, depth + 1);
+        if (nested) return nested;
+      } catch {
+        // Not valid JSON
       }
-      return parsed.error.message;
     }
-  } catch {
-    // Not JSON
+    return trimmed;
   }
+  if (err instanceof Error) {
+    const msg = extractErrorString(err.message, depth + 1);
+    if (msg) return msg;
+    if ('cause' in err) {
+      return extractErrorString((err as { cause?: unknown }).cause, depth + 1);
+    }
+    return null;
+  }
+  if (typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    for (const key of ['error', 'message', 'detail', 'details', 'statusText', 'reason']) {
+      if (key in rec && rec[key] !== undefined) {
+        const nested = extractErrorString(rec[key], depth + 1);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  }
+  return String(err);
+}
+
+function formatGeminiError(err: unknown): string {
+  const raw = extractErrorString(err) || 'Unable to complete AI paper evaluation. Please try again.';
+  const lower = raw.toLowerCase();
+
   if (
-    raw.includes('503') ||
-    raw.includes('504') ||
-    raw.includes('UNAVAILABLE') ||
-    raw.includes('DEADLINE_EXCEEDED') ||
-    raw.includes('overloaded')
+    lower.includes('503') ||
+    lower.includes('504') ||
+    lower.includes('unavailable') ||
+    lower.includes('deadline_exceeded') ||
+    lower.includes('overloaded') ||
+    lower.includes('high demand') ||
+    lower.includes('timed out')
   ) {
     return 'The AI grading service is experiencing temporary high demand. Please tap Retry Analysis in a moment.';
   }
-  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('rate limit')) {
     return 'AI rate limit reached momentarily. Please wait a few seconds and retry.';
+  }
+  if (lower.includes('api_key_invalid') || lower.includes('permission_denied')) {
+    return 'Gemini API authentication failed on the server. Please verify the configured GEMINI_API_KEY.';
+  }
+  if (raw === '[object Object]') {
+    return 'Unable to complete AI paper evaluation. Please tap Retry Analysis.';
   }
   return raw;
 }
 
 function isTransientGeminiError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = (extractErrorString(err) || (err instanceof Error ? err.message : String(err))).toLowerCase();
   return (
     msg.includes('429') ||
     msg.includes('503') ||
     msg.includes('504') ||
     msg.includes('500') ||
-    msg.includes('UNAVAILABLE') ||
-    msg.includes('DEADLINE_EXCEEDED') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('unavailable') ||
+    msg.includes('deadline_exceeded') ||
+    msg.includes('resource_exhausted') ||
     msg.includes('high demand') ||
     msg.includes('overloaded') ||
     msg.includes('timed out') ||
-    msg.includes('ETIMEDOUT') ||
-    msg.includes('ECONNRESET') ||
+    msg.includes('etimedout') ||
+    msg.includes('econnreset') ||
     msg.includes('fetch failed')
   );
 }
@@ -345,32 +376,51 @@ function parseGeminiJson<T>(rawText: string | undefined): T {
   }
 }
 
+let hydrogenCooldownUntil = 0;
+
+function isDailyQuotaExhausted(err: unknown): boolean {
+  const msg = (extractErrorString(err) || (err instanceof Error ? err.message : String(err))).toLowerCase();
+  return msg.includes('per day') || msg.includes('generate_content_free_tier_requests') || msg.includes('quota exceeded');
+}
+
 async function callGeminiWithRetry<T>(
   fn: (modelName: string) => Promise<T>,
   primaryModel = 'gemini-4-hydrogen',
   fallbackModel = 'gemini-3.5-flash-lite'
 ): Promise<T> {
-  const schedule: Array<{ modelName: string; timeoutMs: number }> = [
-    { modelName: primaryModel, timeoutMs: 20000 },
-    { modelName: fallbackModel, timeoutMs: 18000 },
-    { modelName: fallbackModel, timeoutMs: 16000 },
-  ];
+  const skipPrimary = Date.now() < hydrogenCooldownUntil;
+  const schedule: Array<{ modelName: string; timeoutMs: number }> = skipPrimary
+    ? [
+        { modelName: fallbackModel, timeoutMs: 18000 },
+        { modelName: fallbackModel, timeoutMs: 18000 },
+        { modelName: fallbackModel, timeoutMs: 16000 },
+      ]
+    : [
+        { modelName: primaryModel, timeoutMs: 18000 },
+        { modelName: fallbackModel, timeoutMs: 18000 },
+        { modelName: fallbackModel, timeoutMs: 16000 },
+        { modelName: fallbackModel, timeoutMs: 14000 },
+      ];
   let lastError: unknown;
   const startedAt = Date.now();
 
   for (let i = 0; i < schedule.length; i++) {
     const { modelName, timeoutMs } = schedule[i];
-    if (Date.now() - startedAt > 48000) break;
+    if (Date.now() - startedAt > 52000) break;
     try {
       return await withTimeout(fn(modelName), timeoutMs, `Model ${modelName}`);
     } catch (err) {
       lastError = err;
+      if (modelName === primaryModel && isDailyQuotaExhausted(err)) {
+        hydrogenCooldownUntil = Date.now() + 15 * 60 * 1000;
+      }
       if (!isTransientGeminiError(err)) {
         throw err;
       }
-      console.warn(`Attempt ${i + 1} (${modelName}) transient error:`, err instanceof Error ? err.message.slice(0, 140) : err);
+      const errSummary = (extractErrorString(err) || 'transient error').slice(0, 140);
+      console.warn(`Attempt ${i + 1} (${modelName}) transient error:`, errSummary);
       if (i < schedule.length - 1) {
-        const delay = 500 + Math.floor(Math.random() * 350);
+        const delay = 600 + Math.floor(Math.random() * 400);
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
@@ -465,9 +515,11 @@ async function runGeminiPaperEvaluation(params: {
   }
 
   const hasPresetContext = Boolean(params.subjectName && params.examTitle && params.totalMarksMax);
+  const needsVisualOcr = params.pdfMetadata.embeddedImageCount > 0 || params.pdfMetadata.textBlockCount <= 2;
 
   const promptText = `You are the primary automated academic examiner and forensic academic integrity auditor for VeriGrade AI.
-Analyze the uploaded student PDF completely (all pages, typed text, scanned pages via OCR, handwritten equations/answers, and embedded diagrams/images).
+Analyze the uploaded student PDF completely across all ${params.pdfMetadata.pageCount} page(s): extract digital text, perform full visual OCR on every scanned or photographed page, transcribe handwritten prose/equations/calculations accurately, and inspect embedded diagrams/images.
+${needsVisualOcr ? 'OCR NOTICE: This PDF contains embedded raster images or scanned/handwritten pages. Read every visual page carefully via OCR and transcribe the student\'s written work before grading.' : ''}
 ${params.questionPaperPdfBuffer ? 'Note: The second attached PDF is the official Question Paper.' : ''}
 ${params.answerKeyPdfBuffer ? 'Note: An official Answer Key PDF is also attached.' : ''}
 
@@ -488,11 +540,11 @@ ${params.questionPaperText ? `- Question Paper Reference:\n${params.questionPape
 ${params.answerKeyText ? `- Official Answer Key / Marking Scheme:\n${params.answerKeyText}\n` : ''}
 
 MARKING POLICY (STRICTLY ENFORCE):
-- Correct answer: ${params.policy.correctRule || 'Award full marks when answer, reasoning, and working steps are accurate.'}
-- Partially correct answer: ${params.policy.partialRule || 'Award partial marks proportional to valid steps, formulas, and reasoning.'}
-- Incorrect answer: ${params.policy.incorrectRule || 'Award zero marks (or minimal method marks only if intermediate valid formula steps exist). NEVER award full marks for an incorrect answer.'}
-- Missing answer: ${params.policy.missingRule || 'Award zero marks.'}
-- Unsupported or irrelevant answer: ${params.policy.irrelevantRule || 'Award zero marks.'}
+- Correct answer (verdict="correct"): ${params.policy.correctRule || 'Award full marks when answer, reasoning, and working steps are accurate.'}
+- Partially correct answer (verdict="partial"): ${params.policy.partialRule || 'Award partial marks proportional to valid steps, formulas, and reasoning.'}
+- Incorrect answer (verdict="incorrect"): ${params.policy.incorrectRule || 'Award 0 marks when the formula, reasoning, and conclusion are wrong. Never award marks for an incorrect method; if valid intermediate working steps exist, classify as verdict="partial" instead.'}
+- Missing answer (verdict="missing"): ${params.policy.missingRule || 'Award 0 marks.'}
+- Unsupported or irrelevant answer (verdict="irrelevant"): ${params.policy.irrelevantRule || 'Award 0 marks.'}
 - IMPORTANT GRADING INTEGRITY RULE: Do NOT award 100/100 simply because a PDF contains well-written informational prose or a ChatGPT-generated guide/essay. If the PDF is an informational guide/study sheet without genuine solved exam questions or personal working steps, score strictly (deducting marks for missing exam problem-solving or unsupported/generic sections).
 
 DOCUMENT FORENSICS & PDF METADATA:
@@ -515,9 +567,10 @@ Actively evaluate EVERY linguistic, structural, visual, and metadata indicator f
 INSTRUCTIONS:
 1. Return detectedSubject, detectedClass, detectedExamTitle, and detectedTotalMarksMax (positive number, e.g. 100).
 2. Identify every question/section and evaluate the student's corresponding answer/working steps from the PDF (even if handwritten or scanned).
-3. Ensure the sum of question maxMarks equals detectedTotalMarksMax${params.totalMarksMax ? ` (${params.totalMarksMax})` : ''}.
-4. Grade strictly and fairly. Provide clear, constructive feedback and exact suggested corrections.
-5. Output aiRiskScore (0-100), plagiarismScore (0-100), aiConfidence ('low'|'medium'|'high'), suspiciousSegments (quoting exact ChatGPT/LLM-like excerpts or metadata flags), imageAuthenticitySummary, and a transparent evidenceExplanation. Always note objectively that AI risk indicators support human review rather than acting as sole proof.`;
+3. Independently verify every mathematical calculation, unit, and final numeric result step-by-step before assigning verdict="correct". If the formula/method is right but the final arithmetic or conclusion has an error, assign verdict="partial" with proportional step marks.
+4. Ensure the sum of question maxMarks equals detectedTotalMarksMax${params.totalMarksMax ? ` (${params.totalMarksMax})` : ''}.
+5. Grade strictly and fairly. Provide clear, constructive feedback and exact suggested corrections.
+6. Output aiRiskScore (0-100), plagiarismScore (0-100), aiConfidence ('low'|'medium'|'high'), suspiciousSegments (quoting exact ChatGPT/LLM-like excerpts or metadata flags), imageAuthenticitySummary, and a transparent evidenceExplanation. Always note objectively that AI risk indicators support human review rather than acting as sole proof.`;
 
   parts.push({ text: promptText });
 
@@ -561,20 +614,20 @@ INSTRUCTIONS:
                   questionPrompt: { type: Type.STRING },
                   studentAnswerSummary: { type: Type.STRING },
                   maxMarks: { type: Type.NUMBER },
-                  marksObtained: { type: Type.NUMBER },
-                  verdict: { type: Type.STRING },
                   feedback: { type: Type.STRING },
                   suggestedCorrection: { type: Type.STRING },
+                  verdict: { type: Type.STRING },
+                  marksObtained: { type: Type.NUMBER },
                 },
                 required: [
                   'questionNumber',
                   'questionPrompt',
                   'studentAnswerSummary',
                   'maxMarks',
-                  'marksObtained',
-                  'verdict',
                   'feedback',
                   'suggestedCorrection',
+                  'verdict',
+                  'marksObtained',
                 ],
               },
             },
@@ -610,7 +663,11 @@ INSTRUCTIONS:
         },
       },
     });
-    return parseGeminiJson<GeminiEvalOutput>(response.text);
+    const parsed = parseGeminiJson<GeminiEvalOutput>(response.text);
+    if (!Array.isArray(parsed.questionResults) || parsed.questionResults.length === 0) {
+      throw new Error('Could not extract questions or answers from PDF (503 UNAVAILABLE).');
+    }
+    return parsed;
   });
 }
 
@@ -635,14 +692,11 @@ function normalizeAndApplyPolicy(
     const maxMarks = Math.max(0.5, Number(q.maxMarks) || 1);
     let marksObtained = Math.max(0, Math.min(maxMarks, Number(q.marksObtained) || 0));
 
-    // Enforce policy invariant: never award full marks for non-correct answers
+    // Enforce policy invariants strictly:
+    // - incorrect / missing / irrelevant answers always receive 0 marks (valid step credit uses verdict="partial")
+    // - partial answers can never receive full marks
     if (verdict === 'incorrect' || verdict === 'missing' || verdict === 'irrelevant') {
-      if (marksObtained >= maxMarks) {
-        marksObtained = 0;
-      }
-      if (verdict === 'missing' || verdict === 'irrelevant') {
-        marksObtained = 0;
-      }
+      marksObtained = 0;
     }
     if (verdict === 'partial' && marksObtained >= maxMarks) {
       marksObtained = Math.max(0, Number((maxMarks * 0.75).toFixed(2)));

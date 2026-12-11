@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FileText,
+  Loader2,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -12,6 +13,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { toHumanReadableError } from '../lib/errorUtils';
 import { auth } from '../lib/firebase';
 import {
   createSubmissionRecord,
@@ -52,6 +54,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   onProfileUpdated,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingEvaluationRef = useRef<{ fileKey: string; payload: EvaluationResponsePayload } | null>(null);
+  const needsFreshTokenRef = useRef(false);
 
   // Profile editor state
   const [editingProfile, setEditingProfile] = useState(false);
@@ -77,12 +81,19 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   const activePolicy = policies[0] || null;
 
+  const getFileKey = (file: File) => `${file.name}:${file.size}:${file.lastModified}`;
+
   const handleFilePicked = (file: File | undefined) => {
     setSubmitError(null);
     setSuccessBanner(null);
+    pendingEvaluationRef.current = null;
     if (!file) return;
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
       setSubmitError('Only PDF documents (.pdf) are accepted.');
+      return;
+    }
+    if (file.size === 0) {
+      setSubmitError('The selected PDF file is empty (0 bytes). Please choose a valid PDF.');
       return;
     }
     if (file.size > 20 * 1024 * 1024) {
@@ -94,6 +105,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   const handleSubmitPaper = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (submitting) return;
     if (!selectedFile) {
       setSubmitError('Please add a PDF file first.');
       return;
@@ -109,85 +121,111 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }, 2200);
 
     try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) throw new Error('Authentication session expired. Please sign in again.');
+      const currentFileKey = getFileKey(selectedFile);
+      let evalData: EvaluationResponsePayload | null =
+        pendingEvaluationRef.current && pendingEvaluationRef.current.fileKey === currentFileKey
+          ? pendingEvaluationRef.current.payload
+          : null;
 
-      const formData = new FormData();
-      formData.append('file', selectedFile);
-      if (activePolicy) {
-        formData.append('policyJson', JSON.stringify(activePolicy));
-      }
-
-      const controller = new AbortController();
-      const requestTimeout = window.setTimeout(() => controller.abort(), 65000);
-      let resp: Response;
-      try {
-        resp = await fetch('/api/evaluate-paper', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/json',
-          },
-          cache: 'no-store',
-          signal: controller.signal,
-          body: formData,
-        });
-      } catch (fetchErr) {
-        if (fetchErr instanceof DOMException && fetchErr.name === 'AbortError') {
-          throw new Error('The grading request timed out. Please tap Retry Analysis.');
+      if (!evalData) {
+        const token = await auth.currentUser?.getIdToken(needsFreshTokenRef.current);
+        needsFreshTokenRef.current = false;
+        if (!token) {
+          throw new Error('Authentication session expired. Please sign in again.');
         }
-        throw fetchErr;
-      } finally {
-        window.clearTimeout(requestTimeout);
-      }
 
-      const contentType = resp.headers.get('content-type') || '';
-      const rawBody = await resp.text();
-      const trimmedBody = rawBody.trim();
-      const looksLikeHtml = contentType.includes('text/html') || trimmedBody.startsWith('<');
+        const formData = new FormData();
+        formData.append('file', selectedFile);
+        if (activePolicy) {
+          formData.append('policyJson', JSON.stringify(activePolicy));
+        }
 
-      let payload: Partial<EvaluationResponsePayload> & { error?: string } = {};
-      if (!looksLikeHtml && trimmedBody) {
+        const controller = new AbortController();
+        const requestTimeout = window.setTimeout(() => controller.abort(), 75000);
+        let resp: Response;
         try {
-          payload = JSON.parse(trimmedBody) as Partial<EvaluationResponsePayload> & { error?: string };
-        } catch {
-          payload = {};
+          resp = await fetch('/api/evaluate-paper', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/json',
+            },
+            cache: 'no-store',
+            signal: controller.signal,
+            body: formData,
+          });
+        } catch (fetchErr) {
+          if (fetchErr instanceof DOMException && fetchErr.name === 'AbortError') {
+            throw new Error('The grading request timed out. Please tap Retry Analysis.');
+          }
+          throw fetchErr;
+        } finally {
+          window.clearTimeout(requestTimeout);
         }
-      }
 
-      if (!resp.ok) {
-        throw new Error(
-          payload.error ||
-            (resp.status === 504 || resp.status === 502
+        const contentType = resp.headers.get('content-type') || '';
+        const rawBody = await resp.text();
+        const trimmedBody = rawBody.trim();
+        const looksLikeHtml = contentType.includes('text/html') || trimmedBody.startsWith('<');
+
+        let payload: Record<string, unknown> = {};
+        if (!looksLikeHtml && trimmedBody) {
+          try {
+            const parsed: unknown = JSON.parse(trimmedBody);
+            if (parsed && typeof parsed === 'object') {
+              payload = parsed as Record<string, unknown>;
+            }
+          } catch {
+            payload = {};
+          }
+        }
+
+        if (!resp.ok) {
+          if (resp.status === 401 || resp.status === 403) {
+            needsFreshTokenRef.current = true;
+          }
+          const serverMsg = toHumanReadableError(
+            payload.error ?? (looksLikeHtml ? '' : trimmedBody),
+            resp.status === 504 || resp.status === 502
               ? 'The grading request timed out due to heavy server load. Please tap Retry Analysis.'
-              : `AI paper checking failed (HTTP ${resp.status}).`)
-        );
+              : `AI paper checking failed (HTTP ${resp.status}).`
+          );
+          throw new Error(serverMsg);
+        }
+        if (looksLikeHtml) {
+          throw new Error('Your preview session refreshed during upload. Please reload the page and submit the PDF again.');
+        }
+
+        const candidate = payload as Partial<EvaluationResponsePayload>;
+        if (
+          !candidate.submissionId ||
+          !candidate.pdfFileId ||
+          !Array.isArray(candidate.questionResults) ||
+          candidate.questionResults.length === 0
+        ) {
+          throw new Error(`Incomplete grading results returned by the AI examiner (HTTP ${resp.status}). Please tap Retry Analysis.`);
+        }
+        evalData = candidate as EvaluationResponsePayload;
+        pendingEvaluationRef.current = { fileKey: currentFileKey, payload: evalData };
       }
-      if (looksLikeHtml) {
-        throw new Error('Your preview session refreshed during upload. Please reload the page and submit the PDF again.');
-      }
-      if (!payload.submissionId || !payload.pdfFileId) {
-        throw new Error(`Incomplete response from grading server (HTTP ${resp.status}). Please tap Retry Analysis.`);
-      }
-      const evalData = payload as EvaluationResponsePayload;
 
       setStepIndex(4);
 
       const submissionRecord: Omit<Submission, 'createdAt' | 'updatedAt'> = {
         id: evalData.submissionId,
         studentUid: profile.uid,
-        studentName: profile.displayName || 'Student',
-        studentIdCode: profile.studentId || 'N/A',
+        studentName: (profile.displayName || '').trim().slice(0, 120) || 'Student',
+        studentIdCode: (profile.studentId || '').trim().slice(0, 64) || 'N/A',
         examId: 'auto',
-        examTitle: evalData.examTitle,
-        subjectName: evalData.subjectName,
-        className: evalData.className || profile.className || 'Standard',
+        examTitle: (evalData.examTitle || '').trim().slice(0, 200) || 'Examination Paper',
+        subjectName: (evalData.subjectName || '').trim().slice(0, 120) || 'General Assessment',
+        className: (evalData.className || profile.className || 'Standard').trim().slice(0, 100) || 'Standard',
         pdfFileId: evalData.pdfFileId,
-        pdfFileName: evalData.pdfFileName,
-        pdfSizeBytes: evalData.pdfSizeBytes,
-        pdfPageCount: evalData.pdfPageCount,
-        pdfSha256: evalData.pdfSha256,
-        totalMarksMax: evalData.totalMarksMax,
+        pdfFileName: (evalData.pdfFileName || selectedFile.name).slice(0, 256) || 'submission.pdf',
+        pdfSizeBytes: Math.max(1, Math.min(26214400, Number(evalData.pdfSizeBytes) || selectedFile.size || 1)),
+        pdfPageCount: Math.max(1, Math.min(500, Number(evalData.pdfPageCount) || 1)),
+        pdfSha256: String(evalData.pdfSha256 || '').slice(0, 128),
+        totalMarksMax: Math.max(1, Math.min(1000, Number(evalData.totalMarksMax) || 100)),
         totalMarksObtained: evalData.totalMarksObtained,
         percentage: evalData.percentage,
         totalQuestions: evalData.totalQuestions,
@@ -209,7 +247,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       };
 
       await createSubmissionRecord(submissionRecord);
-      await onRefreshData();
+      pendingEvaluationRef.current = null;
+
+      try {
+        await onRefreshData();
+      } catch {
+        // Submission already persisted; workspace refresh can retry independently
+      }
 
       setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -220,17 +264,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           : `Result automatically published: ${evalData.totalMarksObtained}/${evalData.totalMarksMax} (${evalData.percentage}%).`
       );
     } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : 'Unable to complete paper evaluation.';
-      if (rawMsg.startsWith('{') && rawMsg.includes('"operationType"')) {
-        try {
-          const parsed = JSON.parse(rawMsg) as { error?: string };
-          setSubmitError(parsed.error || 'Could not save submission result. Please retry.');
-        } catch {
-          setSubmitError('Unable to save submission result. Please retry.');
-        }
-      } else {
-        setSubmitError(rawMsg);
-      }
+      setSubmitError(toHumanReadableError(err, 'Unable to complete paper evaluation. Please tap Retry Analysis.'));
     } finally {
       window.clearInterval(progressTimer);
       setSubmitting(false);
@@ -253,6 +287,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         className: profileClass.trim(),
       });
       setEditingProfile(false);
+    } catch (err) {
+      setSubmitError(toHumanReadableError(err, 'Unable to update student profile.'));
     } finally {
       setSavingProfile(false);
     }
@@ -433,12 +469,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 </p>
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={(e) => {
                     e.stopPropagation();
+                    pendingEvaluationRef.current = null;
                     setSelectedFile(null);
+                    setSubmitError(null);
                     if (fileInputRef.current) fileInputRef.current.value = '';
                   }}
-                  className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-rose-600 pt-1"
+                  className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-rose-600 pt-1 disabled:opacity-40"
                 >
                   <X className="w-3.5 h-3.5" /> Remove PDF
                 </button>
@@ -459,9 +498,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           <button
             type="submit"
             disabled={submitting || !selectedFile}
-            className="w-full py-3 px-5 text-sm font-semibold text-white bg-slate-900 dark:bg-sky-600 rounded-lg hover:bg-slate-800 dark:hover:bg-sky-500 transition-colors disabled:opacity-50"
+            className="w-full py-3 px-5 text-sm font-semibold text-white bg-slate-900 dark:bg-sky-600 rounded-lg hover:bg-slate-800 dark:hover:bg-sky-500 transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
           >
-            {submitting ? 'Analyzing & Grading PDF…' : 'Submit Paper for Automatic AI Checking'}
+            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>{submitting ? 'Analyzing & Grading PDF…' : 'Submit Paper for Automatic AI Checking'}</span>
           </button>
         </form>
 
@@ -469,7 +509,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         {submitting && (
           <div className="mt-6 p-4 rounded-lg border border-sky-200 dark:border-sky-900 bg-sky-50/60 dark:bg-sky-950/30 space-y-2.5">
             <div className="flex items-center justify-between text-xs font-semibold text-sky-900 dark:text-sky-200">
-              <span>AI Examiner Pipeline Running</span>
+              <span className="inline-flex items-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 dark:text-sky-400" />
+                AI Examiner Pipeline Running
+              </span>
               <span className="font-mono tabular-nums">{Math.round(((stepIndex + 1) / PROCESSING_STEPS.length) * 100)}%</span>
             </div>
             <div className="w-full h-1.5 bg-sky-200 dark:bg-sky-900 rounded-full overflow-hidden">
@@ -493,10 +536,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             {selectedFile && (
               <button
                 type="button"
+                disabled={submitting}
                 onClick={() => void handleSubmitPaper()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-200 border border-rose-300 dark:border-rose-800 rounded-md hover:bg-rose-100 dark:hover:bg-rose-900/40"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-200 border border-rose-300 dark:border-rose-800 rounded-md hover:bg-rose-100 dark:hover:bg-rose-900/40 disabled:opacity-50"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className={`w-3.5 h-3.5 ${submitting ? 'animate-spin' : ''}`} />
                 Retry Analysis
               </button>
             )}

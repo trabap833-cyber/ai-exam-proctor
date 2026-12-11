@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   Download,
   RefreshCw,
@@ -7,6 +8,7 @@ import {
   Sparkles,
   XCircle,
 } from 'lucide-react';
+import { toHumanReadableError } from '../lib/errorUtils';
 import { auth } from '../lib/firebase';
 import {
   adminUpdateUserRoleAndStatus,
@@ -52,6 +54,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [tab, setTab] = useState<'analytics' | 'integrity' | 'policies' | 'directory'>('analytics');
   const [seeding, setSeeding] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [adminError, setAdminError] = useState<string | null>(null);
 
   // Subject form
   const [subjName, setSubjName] = useState('');
@@ -119,9 +122,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const handleSeedCatalog = async () => {
     setSeeding(true);
+    setAdminError(null);
     try {
       await initializeStarterAcademicCatalog(profile.uid);
       await onRefreshData();
+    } catch (err) {
+      setAdminError(toHumanReadableError(err, 'Unable to initialize starter curriculum.'));
     } finally {
       setSeeding(false);
     }
@@ -218,6 +224,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         penaltyApplied: penalty,
       });
       await onRefreshData();
+    } catch (err) {
+      setAdminError(toHumanReadableError(err, 'Unable to update integrity decision.'));
     } finally {
       setActionBusyId(null);
     }
@@ -225,9 +233,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const handleRecheckSubmission = async (sub: Submission) => {
     setActionBusyId(sub.id);
+    setAdminError(null);
     try {
       const token = await auth.currentUser?.getIdToken();
-      if (!token) throw new Error('Session expired.');
+      if (!token) throw new Error('Session expired. Please sign in again.');
       const exam = exams.find((ex) => ex.id === sub.examId);
       const policy = policies.find((p) => p.id === exam?.policyId) || policies[0];
 
@@ -235,6 +244,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'application/json',
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
@@ -251,31 +261,43 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           policy: policy || {},
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Recheck failed.');
+      const rawText = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(rawText);
+        if (parsed && typeof parsed === 'object') data = parsed as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
+      if (!res.ok) {
+        throw new Error(toHumanReadableError(data.error ?? rawText, `Recheck failed (HTTP ${res.status}).`));
+      }
+      if (!Array.isArray(data.questionResults) || data.questionResults.length === 0) {
+        throw new Error('Recheck returned incomplete grading results. Please try again.');
+      }
 
       await updateSubmissionEvaluation(sub.id, {
-        totalMarksObtained: data.totalMarksObtained,
-        percentage: data.percentage,
-        totalQuestions: data.totalQuestions,
-        passed: data.passed,
-        status: data.status,
-        integrityFlagged: data.integrityFlagged,
-        aiRiskScore: data.aiRiskScore,
-        plagiarismScore: data.plagiarismScore,
-        aiConfidence: data.aiConfidence,
-        overallFeedback: data.overallFeedback,
-        imageAuthenticitySummary: data.imageAuthenticitySummary,
-        evidenceExplanation: data.evidenceExplanation,
-        questionResults: data.questionResults,
-        suspiciousSegments: data.suspiciousSegments,
+        totalMarksObtained: Number(data.totalMarksObtained),
+        percentage: Number(data.percentage),
+        totalQuestions: Number(data.totalQuestions),
+        passed: Boolean(data.passed),
+        status: data.status as Submission['status'],
+        integrityFlagged: Boolean(data.integrityFlagged),
+        aiRiskScore: Number(data.aiRiskScore),
+        plagiarismScore: Number(data.plagiarismScore),
+        aiConfidence: data.aiConfidence as Submission['aiConfidence'],
+        overallFeedback: String(data.overallFeedback || ''),
+        imageAuthenticitySummary: String(data.imageAuthenticitySummary || ''),
+        evidenceExplanation: String(data.evidenceExplanation || ''),
+        questionResults: data.questionResults as Submission['questionResults'],
+        suspiciousSegments: (Array.isArray(data.suspiciousSegments) ? data.suspiciousSegments : []) as Submission['suspiciousSegments'],
         reviewerNotes: `Administrator AI recheck completed.`,
         reviewedBy: profile.uid,
         penaltyApplied: 'none',
       });
       await onRefreshData();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Recheck failed.');
+      setAdminError(toHumanReadableError(err, 'AI recheck failed. Please try again.'));
     } finally {
       setActionBusyId(null);
     }
@@ -307,6 +329,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       );
       await onRefreshData();
       setPolicySavedMsg('Marking policy saved and active for all automated grading.');
+    } catch (err) {
+      setAdminError(toHumanReadableError(err, 'Unable to save marking policy.'));
     } finally {
       setSavingPolicy(false);
     }
@@ -315,26 +339,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const handleAddSubject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!subjName.trim() || !subjCode.trim()) return;
-    await saveSubject(
-      {
-        id: makeSafeId('subj'),
-        name: subjName,
-        code: subjCode,
-        department: subjDept || 'Academic Department',
-        isActive: true,
-        createdBy: profile.uid,
-      },
-      true
-    );
-    setSubjName('');
-    setSubjCode('');
-    setSubjDept('');
-    await onRefreshData();
+    setAdminError(null);
+    try {
+      await saveSubject(
+        {
+          id: makeSafeId('subj'),
+          name: subjName,
+          code: subjCode,
+          department: subjDept || 'Academic Department',
+          isActive: true,
+          createdBy: profile.uid,
+        },
+        true
+      );
+      setSubjName('');
+      setSubjCode('');
+      setSubjDept('');
+      await onRefreshData();
+    } catch (err) {
+      setAdminError(toHumanReadableError(err, 'Unable to add subject.'));
+    }
   };
 
   const handleRoleChange = async (user: UserProfile, role: UserRole, status: UserStatus) => {
-    await adminUpdateUserRoleAndStatus(user, role, status, profile.uid);
-    await onRefreshData();
+    setAdminError(null);
+    try {
+      await adminUpdateUserRoleAndStatus(user, role, status, profile.uid);
+      await onRefreshData();
+    } catch (err) {
+      setAdminError(toHumanReadableError(err, 'Unable to update user role or status.'));
+    }
   };
 
   return (
@@ -386,6 +420,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
         </div>
       </div>
+
+      {adminError && (
+        <div className="p-3.5 rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
+          <span className="inline-flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            {adminError}
+          </span>
+          <button
+            type="button"
+            onClick={() => setAdminError(null)}
+            className="font-semibold underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {tab === 'analytics' && (
         <div className="space-y-6">

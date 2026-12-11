@@ -11,6 +11,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { toHumanReadableError } from '../lib/errorUtils';
 import { auth } from '../lib/firebase';
 import { formatFirestoreDate } from '../lib/firestoreService';
 import { downloadResultReportPdf } from '../lib/pdfUtils';
@@ -75,14 +76,21 @@ export const ResultReportModal: React.FC<ResultReportModalProps> = ({
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {
-        const errData = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'Unable to retrieve original PDF.');
+        const rawText = await res.text().catch(() => '');
+        let parsed: Record<string, unknown> = {};
+        try {
+          const obj: unknown = JSON.parse(rawText);
+          if (obj && typeof obj === 'object') parsed = obj as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
+        throw new Error(toHumanReadableError(parsed.error ?? rawText, 'Unable to retrieve original PDF.'));
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       setPdfBlobUrl(url);
     } catch (err) {
-      setPdfError(err instanceof Error ? err.message : 'Unable to preview PDF.');
+      setPdfError(toHumanReadableError(err, 'Unable to preview PDF.'));
     } finally {
       setLoadingPdf(false);
     }

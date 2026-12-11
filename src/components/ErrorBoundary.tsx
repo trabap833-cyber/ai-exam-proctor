@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { toHumanReadableError } from '../lib/errorUtils';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -18,7 +19,7 @@ export class ErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
-      message: error.message || 'An unexpected error occurred.',
+      message: toHumanReadableError(error, 'An unexpected error occurred.'),
     };
   }
 
@@ -28,15 +29,7 @@ export class ErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
-      let displayMsg = this.state.message;
-      try {
-        const parsed = JSON.parse(this.state.message) as { error?: string; operationType?: string; path?: string };
-        if (parsed.error) {
-          displayMsg = `${parsed.error} (${parsed.operationType || 'operation'} on ${parsed.path || 'resource'})`;
-        }
-      } catch {
-        // Plain error message
-      }
+      const displayMsg = toHumanReadableError(this.state.message, 'An unexpected error occurred.');
 
       return (
         <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6">
