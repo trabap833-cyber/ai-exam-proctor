@@ -1,0 +1,6 @@
+{
+  "name": "VeriGrade AI",
+  "description": "Automated AI-powered examination paper checking, handwritten/scanned PDF grading, and academic integrity analysis platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,511 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and academic role profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "teacher", "admin"]
+        },
+        "studentId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "className": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "studentId", "className", "status", "createdAt", "updatedAt"]
+    },
+    "RoleGrant": {
+      "title": "RoleGrant",
+      "description": "Server-validated role marker document for admin or teacher access.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Academic subject definition.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "code", "department", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "MarkingPolicy": {
+      "title": "MarkingPolicy",
+      "description": "Configurable intelligent marking and academic integrity policy.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "correctRule": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "partialRule": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "incorrectRule": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "missingRule": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "irrelevantRule": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "aiFlagThreshold": {
+          "type": "number"
+        },
+        "plagiarismFlagThreshold": {
+          "type": "number"
+        },
+        "defaultPenalty": {
+          "type": "string",
+          "enum": ["none", "review_only", "deduct_25", "deduct_50", "disqualify"]
+        },
+        "autoPublishPassing": {
+          "type": "boolean"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "correctRule",
+        "partialRule",
+        "incorrectRule",
+        "missingRule",
+        "irrelevantRule",
+        "aiFlagThreshold",
+        "plagiarismFlagThreshold",
+        "defaultPenalty",
+        "autoPublishPassing",
+        "isActive",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Examination": {
+      "title": "Examination",
+      "description": "Configured exam with question paper, answer key, and rubric.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subjectId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "subjectName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "className": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "totalMarks": {
+          "type": "number"
+        },
+        "passingPercentage": {
+          "type": "number"
+        },
+        "totalQuestions": {
+          "type": "number"
+        },
+        "policyId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "rubricNotes": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "questionPaperText": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "answerKeyText": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "questionPaperFileId": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "answerKeyFileId": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "subjectId",
+        "subjectName",
+        "className",
+        "totalMarks",
+        "passingPercentage",
+        "totalQuestions",
+        "policyId",
+        "rubricNotes",
+        "questionPaperText",
+        "answerKeyText",
+        "questionPaperFileId",
+        "answerKeyFileId",
+        "isActive",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Student exam PDF submission with automatic AI evaluation and integrity audit.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "studentIdCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "examId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "examTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subjectName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "className": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "pdfFileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "pdfFileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "pdfSizeBytes": {
+          "type": "number"
+        },
+        "pdfPageCount": {
+          "type": "number"
+        },
+        "pdfSha256": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "totalMarksMax": {
+          "type": "number"
+        },
+        "totalMarksObtained": {
+          "type": "number"
+        },
+        "percentage": {
+          "type": "number"
+        },
+        "totalQuestions": {
+          "type": "number"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["published", "flagged_for_review", "approved", "penalty_applied", "disqualified"]
+        },
+        "integrityFlagged": {
+          "type": "boolean"
+        },
+        "aiRiskScore": {
+          "type": "number"
+        },
+        "plagiarismScore": {
+          "type": "number"
+        },
+        "aiConfidence": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "overallFeedback": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "imageAuthenticitySummary": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "pdfMetadataSummary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "evidenceExplanation": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "questionResults": {
+          "type": "array"
+        },
+        "suspiciousSegments": {
+          "type": "array"
+        },
+        "reviewerNotes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "penaltyApplied": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "studentUid",
+        "studentName",
+        "studentIdCode",
+        "examId",
+        "examTitle",
+        "subjectName",
+        "className",
+        "pdfFileId",
+        "pdfFileName",
+        "pdfSizeBytes",
+        "pdfPageCount",
+        "pdfSha256",
+        "totalMarksMax",
+        "totalMarksObtained",
+        "percentage",
+        "totalQuestions",
+        "passed",
+        "status",
+        "integrityFlagged",
+        "aiRiskScore",
+        "plagiarismScore",
+        "aiConfidence",
+        "overallFeedback",
+        "imageAuthenticitySummary",
+        "pdfMetadataSummary",
+        "evidenceExplanation",
+        "questionResults",
+        "suspiciousSegments",
+        "reviewerNotes",
+        "reviewedBy",
+        "penaltyApplied",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles containing PII and role assignment."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/RoleGrant" },
+      "description": "Authorized Super Admin markers."
+    },
+    "/teachers/{uid}": {
+      "schema": { "$ref": "#/entities/RoleGrant" },
+      "description": "Authorized Teacher markers."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Academic subjects catalog."
+    },
+    "/policies/{policyId}": {
+      "schema": { "$ref": "#/entities/MarkingPolicy" },
+      "description": "Intelligent marking and integrity policies."
+    },
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Examination" },
+      "description": "Examination definitions, question papers, and answer keys."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Student PDF submissions, question-wise AI grading, and integrity evidence."
+    }
+  }
+}

@@ -1,0 +1,380 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Boot connection check
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- Helper Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'trabap833@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isTeacher() {
+      return isAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/teachers/$(request.auth.uid)));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'studentId', 'className', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'studentId', 'className', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['student', 'teacher', 'admin']
+        && data.studentId is string && data.studentId.size() <= 64
+        && data.className is string && data.className.size() <= 100
+        && data.status in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoleGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['id', 'name', 'code', 'department', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'code', 'department', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.department is string && data.department.size() <= 120
+        && data.isActive is bool
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPolicy(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'correctRule', 'partialRule', 'incorrectRule',
+          'missingRule', 'irrelevantRule', 'aiFlagThreshold', 'plagiarismFlagThreshold',
+          'defaultPenalty', 'autoPublishPassing', 'isActive', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'correctRule', 'partialRule', 'incorrectRule',
+          'missingRule', 'irrelevantRule', 'aiFlagThreshold', 'plagiarismFlagThreshold',
+          'defaultPenalty', 'autoPublishPassing', 'isActive', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.correctRule is string && data.correctRule.size() <= 1000
+        && data.partialRule is string && data.partialRule.size() <= 1000
+        && data.incorrectRule is string && data.incorrectRule.size() <= 1000
+        && data.missingRule is string && data.missingRule.size() <= 1000
+        && data.irrelevantRule is string && data.irrelevantRule.size() <= 1000
+        && data.aiFlagThreshold is number && data.aiFlagThreshold >= 0 && data.aiFlagThreshold <= 100
+        && data.plagiarismFlagThreshold is number && data.plagiarismFlagThreshold >= 0 && data.plagiarismFlagThreshold <= 100
+        && data.defaultPenalty in ['none', 'review_only', 'deduct_25', 'deduct_50', 'disqualify']
+        && data.autoPublishPassing is bool
+        && data.isActive is bool
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExam(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'subjectId', 'subjectName', 'className', 'totalMarks',
+          'passingPercentage', 'totalQuestions', 'policyId', 'rubricNotes',
+          'questionPaperText', 'answerKeyText', 'questionPaperFileId', 'answerKeyFileId',
+          'isActive', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'subjectId', 'subjectName', 'className', 'totalMarks',
+          'passingPercentage', 'totalQuestions', 'policyId', 'rubricNotes',
+          'questionPaperText', 'answerKeyText', 'questionPaperFileId', 'answerKeyFileId',
+          'isActive', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.subjectId is string && data.subjectId.size() <= 128
+        && data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 100
+        && data.totalMarks is number && data.totalMarks >= 1 && data.totalMarks <= 1000
+        && data.passingPercentage is number && data.passingPercentage >= 0 && data.passingPercentage <= 100
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 200
+        && data.policyId is string && data.policyId.size() <= 128
+        && data.rubricNotes is string && data.rubricNotes.size() <= 5000
+        && data.questionPaperText is string && data.questionPaperText.size() <= 20000
+        && data.answerKeyText is string && data.answerKeyText.size() <= 20000
+        && data.questionPaperFileId is string && data.questionPaperFileId.size() <= 256
+        && data.answerKeyFileId is string && data.answerKeyFileId.size() <= 256
+        && data.isActive is bool
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll([
+          'id', 'studentUid', 'studentName', 'studentIdCode', 'examId', 'examTitle',
+          'subjectName', 'className', 'pdfFileId', 'pdfFileName', 'pdfSizeBytes',
+          'pdfPageCount', 'pdfSha256', 'totalMarksMax', 'totalMarksObtained',
+          'percentage', 'totalQuestions', 'passed', 'status', 'integrityFlagged',
+          'aiRiskScore', 'plagiarismScore', 'aiConfidence', 'overallFeedback',
+          'imageAuthenticitySummary', 'pdfMetadataSummary', 'evidenceExplanation',
+          'questionResults', 'suspiciousSegments', 'reviewerNotes', 'reviewedBy',
+          'penaltyApplied', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'studentUid', 'studentName', 'studentIdCode', 'examId', 'examTitle',
+          'subjectName', 'className', 'pdfFileId', 'pdfFileName', 'pdfSizeBytes',
+          'pdfPageCount', 'pdfSha256', 'totalMarksMax', 'totalMarksObtained',
+          'percentage', 'totalQuestions', 'passed', 'status', 'integrityFlagged',
+          'aiRiskScore', 'plagiarismScore', 'aiConfidence', 'overallFeedback',
+          'imageAuthenticitySummary', 'pdfMetadataSummary', 'evidenceExplanation',
+          'questionResults', 'suspiciousSegments', 'reviewerNotes', 'reviewedBy',
+          'penaltyApplied', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.studentUid)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.studentIdCode is string && data.studentIdCode.size() <= 64
+        && data.examId is string && data.examId.size() <= 128
+        && data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 200
+        && data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 100
+        && data.pdfFileId is string && data.pdfFileId.size() >= 1 && data.pdfFileId.size() <= 256
+        && data.pdfFileName is string && data.pdfFileName.size() >= 1 && data.pdfFileName.size() <= 256
+        && data.pdfSizeBytes is number && data.pdfSizeBytes >= 1 && data.pdfSizeBytes <= 26214400
+        && data.pdfPageCount is number && data.pdfPageCount >= 1 && data.pdfPageCount <= 500
+        && data.pdfSha256 is string && data.pdfSha256.size() <= 128
+        && data.totalMarksMax is number && data.totalMarksMax >= 1 && data.totalMarksMax <= 1000
+        && data.totalMarksObtained is number && data.totalMarksObtained >= 0 && data.totalMarksObtained <= data.totalMarksMax
+        && data.percentage is number && data.percentage >= 0 && data.percentage <= 100
+        && data.totalQuestions is number && data.totalQuestions >= 0 && data.totalQuestions <= 200
+        && data.passed is bool
+        && data.status in ['published', 'flagged_for_review', 'approved', 'penalty_applied', 'disqualified']
+        && data.integrityFlagged is bool
+        && data.aiRiskScore is number && data.aiRiskScore >= 0 && data.aiRiskScore <= 100
+        && data.plagiarismScore is number && data.plagiarismScore >= 0 && data.plagiarismScore <= 100
+        && data.aiConfidence in ['low', 'medium', 'high']
+        && data.overallFeedback is string && data.overallFeedback.size() <= 5000
+        && data.imageAuthenticitySummary is string && data.imageAuthenticitySummary.size() <= 3000
+        && data.pdfMetadataSummary is string && data.pdfMetadataSummary.size() <= 2000
+        && data.evidenceExplanation is string && data.evidenceExplanation.size() <= 5000
+        && data.questionResults is list && data.questionResults.size() <= 100
+        && (data.questionResults.size() == 0 || data.questionResults[0] is map)
+        && data.suspiciousSegments is list && data.suspiciousSegments.size() <= 30
+        && (data.suspiciousSegments.size() == 0 || data.suspiciousSegments[0] is map)
+        && data.reviewerNotes is string && data.reviewerNotes.size() <= 2000
+        && data.reviewedBy is string && data.reviewedBy.size() <= 128
+        && data.penaltyApplied is string && data.penaltyApplied.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Users (PII Protected)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isTeacher());
+      allow list: if isTeacher() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidUser(incoming())
+        && incoming().uid == uid
+        && request.auth.uid == uid
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'student' || isBootstrapAdmin());
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentId', 'className', 'role', 'status', 'updatedAt']))
+          || (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentId', 'className', 'updatedAt']))
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Role Authority Grants
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidRoleGrant(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && (isAdmin() || (isBootstrapAdmin() && request.auth.uid == uid));
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /teachers/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidRoleGrant(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Subjects Catalog
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId) && isSignedIn();
+      allow list: if isSignedIn() && (isTeacher() || resource.data.isActive == true);
+      allow create: if isVerifiedUser()
+        && isValidId(subjectId)
+        && isValidSubject(incoming())
+        && incoming().id == subjectId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isTeacher();
+      allow update: if isVerifiedUser()
+        && isValidId(subjectId)
+        && isValidSubject(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isTeacher()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'department', 'isActive', 'updatedAt']);
+      allow delete: if isValidId(subjectId) && isAdmin();
+    }
+
+    // Intelligent Marking Policies
+    match /policies/{policyId} {
+      allow get: if isValidId(policyId) && isSignedIn();
+      allow list: if isSignedIn() && (isTeacher() || resource.data.isActive == true);
+      allow create: if isVerifiedUser()
+        && isValidId(policyId)
+        && isValidPolicy(incoming())
+        && incoming().id == policyId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(policyId)
+        && isValidPolicy(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'correctRule', 'partialRule', 'incorrectRule',
+          'missingRule', 'irrelevantRule', 'aiFlagThreshold',
+          'plagiarismFlagThreshold', 'defaultPenalty', 'autoPublishPassing',
+          'isActive', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(policyId) && isAdmin();
+    }
+
+    // Examinations
+    match /exams/{examId} {
+      allow get: if isValidId(examId) && isSignedIn();
+      allow list: if isSignedIn() && (isTeacher() || resource.data.isActive == true);
+      allow create: if isVerifiedUser()
+        && isValidId(examId)
+        && isValidExam(incoming())
+        && incoming().id == examId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isTeacher();
+      allow update: if isVerifiedUser()
+        && isValidId(examId)
+        && isValidExam(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isTeacher()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'subjectId', 'subjectName', 'className', 'totalMarks',
+          'passingPercentage', 'totalQuestions', 'policyId', 'rubricNotes',
+          'questionPaperText', 'answerKeyText', 'questionPaperFileId',
+          'answerKeyFileId', 'isActive', 'updatedAt'
+        ]);
+      allow delete: if isValidId(examId) && (isAdmin() || (isTeacher() && existing().createdBy == request.auth.uid));
+    }
+
+    // Student Submissions & AI Results
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isSignedIn() && (existing().studentUid == request.auth.uid || isTeacher());
+      allow list: if isSignedIn() && (isTeacher() || resource.data.studentUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(submissionId)
+        && isValidSubmission(incoming())
+        && incoming().id == submissionId
+        && incoming().studentUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().status == 'published' || incoming().status == 'flagged_for_review')
+        && incoming().reviewedBy == ''
+        && incoming().penaltyApplied == 'none';
+      allow update: if isVerifiedUser()
+        && isValidId(submissionId)
+        && isValidSubmission(incoming())
+        && incoming().id == existing().id
+        && incoming().studentUid == existing().studentUid
+        && incoming().pdfFileId == existing().pdfFileId
+        && incoming().pdfSha256 == existing().pdfSha256
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isTeacher()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalMarksObtained', 'percentage', 'totalQuestions', 'passed', 'status',
+          'integrityFlagged', 'aiRiskScore', 'plagiarismScore', 'aiConfidence',
+          'overallFeedback', 'imageAuthenticitySummary', 'evidenceExplanation',
+          'questionResults', 'suspiciousSegments', 'reviewerNotes', 'reviewedBy',
+          'penaltyApplied', 'updatedAt'
+        ]);
+      allow delete: if isValidId(submissionId) && isAdmin();
+    }
+  }
+}
