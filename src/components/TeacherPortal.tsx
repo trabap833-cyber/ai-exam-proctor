@@ -8,6 +8,7 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { buildApiUrl, parseApiJsonResponse } from '../lib/apiClient';
 import { toHumanReadableError } from '../lib/errorUtils';
 import { auth } from '../lib/firebase';
 import {
@@ -216,7 +217,8 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
       const exam = exams.find((ex) => ex.id === sub.examId);
       const policy = policies.find((p) => p.id === exam?.policyId) || policies[0];
 
-      const res = await fetch('/api/recheck-paper', {
+      const endpointPath = '/api/recheck-paper';
+      const res = await fetch(buildApiUrl(endpointPath), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -225,6 +227,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
         },
         body: JSON.stringify({
           pdfFileId: sub.pdfFileId,
+          studentUid: sub.studentUid,
           subjectName: sub.subjectName,
           className: sub.className,
           examTitle: sub.examTitle,
@@ -237,17 +240,11 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
           policy: policy || {},
         }),
       });
-      const rawText = await res.text();
-      let data: Record<string, unknown> = {};
-      try {
-        const parsed: unknown = JSON.parse(rawText);
-        if (parsed && typeof parsed === 'object') data = parsed as Record<string, unknown>;
-      } catch {
-        data = {};
-      }
-      if (!res.ok) {
-        throw new Error(toHumanReadableError(data.error ?? rawText, `Recheck failed (HTTP ${res.status}).`));
-      }
+      const data = await parseApiJsonResponse<Record<string, unknown>>(
+        res,
+        endpointPath,
+        `Recheck failed (HTTP ${res.status}).`
+      );
       if (!Array.isArray(data.questionResults) || data.questionResults.length === 0) {
         throw new Error('Recheck returned incomplete grading results. Please try again.');
       }

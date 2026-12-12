@@ -11,6 +11,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { buildApiUrl, extractApiError } from '../lib/apiClient';
 import { toHumanReadableError } from '../lib/errorUtils';
 import { auth } from '../lib/firebase';
 import { formatFirestoreDate } from '../lib/firestoreService';
@@ -72,19 +73,13 @@ export const ResultReportModal: React.FC<ResultReportModalProps> = ({
     try {
       const token = await auth.currentUser?.getIdToken();
       if (!token) throw new Error('Please sign in to view PDF documents.');
-      const res = await fetch(`/api/pdfs/${encodeURIComponent(submission.pdfFileId)}`, {
+      const endpointPath = `/api/pdfs/${encodeURIComponent(submission.pdfFileId)}`;
+      const queryUrl = `${endpointPath}?ownerUid=${encodeURIComponent(submission.studentUid)}`;
+      const res = await fetch(buildApiUrl(queryUrl), {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {
-        const rawText = await res.text().catch(() => '');
-        let parsed: Record<string, unknown> = {};
-        try {
-          const obj: unknown = JSON.parse(rawText);
-          if (obj && typeof obj === 'object') parsed = obj as Record<string, unknown>;
-        } catch {
-          parsed = {};
-        }
-        throw new Error(toHumanReadableError(parsed.error ?? rawText, 'Unable to retrieve original PDF.'));
+        throw new Error(await extractApiError(res, endpointPath, 'Unable to retrieve original PDF.'));
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);

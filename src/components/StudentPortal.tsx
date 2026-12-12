@@ -13,6 +13,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { buildApiUrl, parseApiJsonResponse } from '../lib/apiClient';
 import { toHumanReadableError } from '../lib/errorUtils';
 import { auth } from '../lib/firebase';
 import {
@@ -142,9 +143,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
         const controller = new AbortController();
         const requestTimeout = window.setTimeout(() => controller.abort(), 75000);
+        const endpointPath = '/api/evaluate-paper';
         let resp: Response;
         try {
-          resp = await fetch('/api/evaluate-paper', {
+          resp = await fetch(buildApiUrl(endpointPath), {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${token}`,
@@ -163,40 +165,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           window.clearTimeout(requestTimeout);
         }
 
-        const contentType = resp.headers.get('content-type') || '';
-        const rawBody = await resp.text();
-        const trimmedBody = rawBody.trim();
-        const looksLikeHtml = contentType.includes('text/html') || trimmedBody.startsWith('<');
-
-        let payload: Record<string, unknown> = {};
-        if (!looksLikeHtml && trimmedBody) {
-          try {
-            const parsed: unknown = JSON.parse(trimmedBody);
-            if (parsed && typeof parsed === 'object') {
-              payload = parsed as Record<string, unknown>;
-            }
-          } catch {
-            payload = {};
-          }
+        if (resp.status === 401 || resp.status === 403) {
+          needsFreshTokenRef.current = true;
         }
 
-        if (!resp.ok) {
-          if (resp.status === 401 || resp.status === 403) {
-            needsFreshTokenRef.current = true;
-          }
-          const serverMsg = toHumanReadableError(
-            payload.error ?? (looksLikeHtml ? '' : trimmedBody),
-            resp.status === 504 || resp.status === 502
-              ? 'The grading request timed out due to heavy server load. Please tap Retry Analysis.'
-              : `AI paper checking failed (HTTP ${resp.status}).`
-          );
-          throw new Error(serverMsg);
-        }
-        if (looksLikeHtml) {
-          throw new Error('Your preview session refreshed during upload. Please reload the page and submit the PDF again.');
-        }
+        const candidate = await parseApiJsonResponse<Partial<EvaluationResponsePayload>>(
+          resp,
+          endpointPath,
+          `AI paper checking failed (HTTP ${resp.status}).`
+        );
 
-        const candidate = payload as Partial<EvaluationResponsePayload>;
         if (
           !candidate.submissionId ||
           !candidate.pdfFileId ||
